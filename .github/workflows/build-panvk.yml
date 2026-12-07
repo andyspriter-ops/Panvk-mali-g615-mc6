@@ -1,3 +1,4 @@
+
 name: Build PanVK for Android ARM64
 
 on:
@@ -9,10 +10,12 @@ on:
         type: string
         default: "panvk-custom-stability-with-github-workflow.zip"
       gralloc:
-        description: "Build Android gralloc backend (recommended)"
+        description: "Build Android gralloc backend"
         required: true
         type: choice
-        options: ["1", "0"]
+        options:
+          - "1"
+          - "0"
         default: "1"
 
 permissions:
@@ -23,10 +26,11 @@ jobs:
     name: PanVK Android ARM64 (NDK r29 / API 31)
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+
     env:
-      LLVM_CONFIG: llvm-config-21
-      CC: clang-21
-      CXX: clang++-21
+      LLVM_CONFIG: llvm-config-20
+      CC: clang-20
+      CXX: clang++-20
       GRALLOC: ${{ inputs.gralloc || '1' }}
 
     steps:
@@ -39,42 +43,94 @@ jobs:
           SOURCE_ARCHIVE: ${{ inputs.source_archive }}
         run: |
           set -euxo pipefail
+
           test -f "$GITHUB_WORKSPACE/$SOURCE_ARCHIVE"
+
           mkdir -p "$RUNNER_TEMP/panvk-source"
-          unzip -q "$GITHUB_WORKSPACE/$SOURCE_ARCHIVE" -d "$RUNNER_TEMP/panvk-source"
-          BUILD_SCRIPT=$(find "$RUNNER_TEMP/panvk-source" -type f -name build.sh -print -quit)
+
+          unzip -q "$GITHUB_WORKSPACE/$SOURCE_ARCHIVE" \
+            -d "$RUNNER_TEMP/panvk-source"
+
+          BUILD_SCRIPT=$(find "$RUNNER_TEMP/panvk-source" \
+            -type f -name build.sh -print -quit)
+
           if [ -z "$BUILD_SCRIPT" ]; then
-            echo "No build.sh found inside the source archive"
+            echo "ERROR: No build.sh found in source archive"
             exit 1
           fi
+
           SOURCE_DIR=$(dirname "$BUILD_SCRIPT")
           echo "SOURCE_DIR=$SOURCE_DIR" >> "$GITHUB_ENV"
 
-      - name: Install LLVM 21 repository
-        shell: bash
-        run: |
-          set -euxo pipefail
-          wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
-          chmod +x /tmp/llvm.sh
-          sudo /tmp/llvm.sh 21
+          echo "Source directory: $SOURCE_DIR"
+          ls -la "$SOURCE_DIR"
 
-      - name: Install build dependencies
+      - name: Enable Ubuntu Universe repository
         shell: bash
         run: |
           set -euxo pipefail
+
           sudo apt-get update
+          sudo apt-get install -y software-properties-common
+          sudo add-apt-repository -y universe
+          sudo apt-get update
+
+      - name: Install LLVM 20 and build dependencies
+        shell: bash
+        run: |
+          set -euxo pipefail
+
           sudo apt-get install -y \
-            meson ninja-build glslang-tools pkg-config \
-            python3-mako python3-packaging python3-yaml \
-            llvm-21-dev libclang-21-dev clang-21 libclc-21-dev \
-            libllvmspirvlib-21-dev zip unzip wget
-          python3 -m pip install --user --break-system-packages "meson>=1.4.0"
+            meson \
+            ninja-build \
+            glslang-tools \
+            pkg-config \
+            python3-mako \
+            python3-packaging \
+            python3-yaml \
+            llvm-20 \
+            llvm-20-dev \
+            clang-20 \
+            libclang-20-dev \
+            libclc-20-dev \
+            libllvmspirvlib-20-dev \
+            zip \
+            unzip \
+            wget
+
+          echo "/usr/lib/llvm-20/bin" >> "$GITHUB_PATH"
+
+          python3 -m pip install \
+            --user \
+            --break-system-packages \
+            "meson>=1.4.0"
+
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "/usr/lib/llvm-21/bin" >> "$GITHUB_PATH"
+
+          echo "Checking installed tools..."
+
           glslangValidator --version
-          llvm-config-21 --version
+          llvm-config-20 --version
+          clang-20 --version
           meson --version
           ninja --version
+
+          python3 - <<'PY'
+          import importlib.util
+
+          required = ("mako", "packaging", "yaml")
+          missing = [
+              module for module in required
+              if importlib.util.find_spec(module) is None
+          ]
+
+          if missing:
+              raise SystemExit(
+                  "Missing Python modules: " + ", ".join(missing)
+              )
+
+          print("Python dependencies: OK")
+          PY
 
       - name: Install Android NDK r29
         uses: android-actions/setup-android@v3
@@ -85,65 +141,133 @@ jobs:
         shell: bash
         run: |
           set -euxo pipefail
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" \
+            >> "$GITHUB_ENV"
 
       - name: Verify Android toolchain
         shell: bash
         run: |
           set -euxo pipefail
-          test -x "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang"
-          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang" --version
-          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --version
-          python3 - <<'PY'
-          import importlib.util
-          missing = [m for m in ("mako", "packaging", "yaml") if importlib.util.find_spec(m) is None]
-          if missing:
-              raise SystemExit("Missing Python modules: " + ", ".join(missing))
-          PY
+
+          NDK_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+
+          test -x "$NDK_BIN/aarch64-linux-android31-clang"
+          test -x "$NDK_BIN/aarch64-linux-android31-clang++"
+          test -x "$NDK_BIN/llvm-strip"
+
+          "$NDK_BIN/aarch64-linux-android31-clang" --version
+          "$NDK_BIN/llvm-strip" --version
+
+          echo "Android NDK and API 31: OK"
 
       - name: Build and package PanVK
         shell: bash
         run: |
           set -euxo pipefail
+
           cd "$SOURCE_DIR"
+
           chmod +x ./build.sh
+
+          echo "Starting PanVK build..."
+          echo "LLVM version:"
+          llvm-config-20 --version
+
+          echo "Building host tools and Android driver..."
+
           ./build.sh "$ANDROID_NDK_HOME"
+
           test -d dist
-          mapfile -t zips < <(find dist -maxdepth 1 -type f -name 'mali-panvk-*.zip' -print)
+
+          mapfile -t zips < <(
+            find dist -maxdepth 1 \
+              -type f \
+              -name 'mali-panvk-*.zip' \
+              -print
+          )
+
           if [ "${#zips[@]}" -ne 1 ]; then
-            echo "Expected exactly one PanVK package in dist/; found ${#zips[@]}"
+            echo "ERROR: Expected exactly one PanVK ZIP."
+            echo "Found: ${#zips[@]}"
             find dist -maxdepth 2 -type f -print
             exit 1
           fi
+
           python3 - "${zips[0]}" <<'PY'
-          import json, struct, sys, zipfile
+          import json
+          import struct
+          import sys
+          import zipfile
+
           path = sys.argv[1]
-          with zipfile.ZipFile(path) as z:
-              bad = z.testzip()
+
+          with zipfile.ZipFile(path) as archive:
+              bad = archive.testzip()
+
               if bad:
-                  raise SystemExit(f"Corrupt ZIP member: {bad}")
-              required = {"meta.json", "libvulkan_panfrost.so", "NOTICE.txt"}
-              missing = required - set(z.namelist())
+                  raise SystemExit(
+                      f"Corrupt ZIP member: {bad}"
+                  )
+
+              required = {
+                  "meta.json",
+                  "libvulkan_panfrost.so",
+                  "NOTICE.txt",
+              }
+
+              names = set(archive.namelist())
+              missing = required - names
+
               if missing:
-                  raise SystemExit(f"Missing package entries: {sorted(missing)}")
-              meta = json.loads(z.read("meta.json"))
-              lib = z.read("libvulkan_panfrost.so")
-          if len(lib) < 64 or lib[:4] != b"\x7fELF" or lib[4] != 2 or lib[5] != 1:
-              raise SystemExit("Driver is not a valid ELF64 little-endian library")
-          machine = struct.unpack_from("<H", lib, 18)[0]
+                  raise SystemExit(
+                      f"Missing package entries: {sorted(missing)}"
+                  )
+
+              meta = json.loads(archive.read("meta.json"))
+              library = archive.read("libvulkan_panfrost.so")
+
+          if (
+              len(library) < 64
+              or library[:4] != b"\x7fELF"
+              or library[4] != 2
+              or library[5] != 1
+          ):
+              raise SystemExit(
+                  "Driver is not a valid ELF64 little-endian library"
+              )
+
+          machine = struct.unpack_from("<H", library, 18)[0]
+
           if machine != 183:
-              raise SystemExit(f"Driver is not AArch64 (ELF e_machine={machine})")
-          if meta.get("minApi") != 31 or meta.get("libraryName") != "libvulkan_panfrost.so":
-              raise SystemExit(f"Unexpected driver metadata: {meta}")
-          print(f"Validated package: {path}")
+              raise SystemExit(
+                  f"Driver is not AArch64 (ELF machine={machine})"
+              )
+
+          if (
+              meta.get("minApi") != 31
+              or meta.get("libraryName") != "libvulkan_panfrost.so"
+          ):
+              raise SystemExit(
+                  f"Unexpected driver metadata: {meta}"
+              )
+
+          print("Package validation: PASSED")
           print(f"Driver: {meta.get('name')}")
           print(f"Vulkan: {meta.get('driverVersion')}")
           print(f"Minimum Android API: {meta.get('minApi')}")
+          print(f"Library size: {len(library)} bytes")
           PY
+
           sha256sum "${zips[0]}" | tee dist/SHA256SUMS.txt
+
           unzip -l "${zips[0]}"
+
           mkdir -p "$GITHUB_WORKSPACE/dist"
-          cp "${zips[0]}" dist/SHA256SUMS.txt "$GITHUB_WORKSPACE/dist/"
+
+          cp "${zips[0]}" \
+            dist/SHA256SUMS.txt \
+            "$GITHUB_WORKSPACE/dist/"
 
       - name: Upload installable driver ZIP
         uses: actions/upload-artifact@v4
@@ -166,3 +290,4 @@ jobs:
             ${{ runner.temp }}/panvk-source/**/build-android/meson-info/intro-buildoptions.json
           if-no-files-found: ignore
           retention-days: 7
+          
